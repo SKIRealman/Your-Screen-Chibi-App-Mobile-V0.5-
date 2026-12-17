@@ -2153,7 +2153,7 @@ class _HeadChildGroup extends StatelessWidget {
   }
 }
 
-class _RigLayer extends StatelessWidget {
+class _RigLayer extends StatefulWidget {
   const _RigLayer({
     required this.asset,
     required this.size,
@@ -2173,26 +2173,58 @@ class _RigLayer extends StatelessWidget {
   final double opacity;
 
   @override
-  Widget build(BuildContext context) {
-    final bool hasOpacity = opacity < 0.999;
-    Widget img = Image.asset(
-      asset,
-      width: size,
-      height: size,
-      // Decode at crisp 360px instead of full 1024x1024 (~88% less RAM & 8x faster grab response!)
+  State<_RigLayer> createState() => _RigLayerState();
+}
+
+class _RigLayerState extends State<_RigLayer> {
+  late Image _image;
+
+  @override
+  void initState() {
+    super.initState();
+    _image = _buildImage();
+  }
+
+  @override
+  void didUpdateWidget(_RigLayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.asset != oldWidget.asset ||
+        widget.size != oldWidget.size ||
+        widget.opacity != oldWidget.opacity) {
+      _image = _buildImage();
+    }
+  }
+
+  // Pose changes only affect transforms. Reuse the Image widget so Flutter
+  // can skip updating its element, provider and render object each tick.
+  Image _buildImage() {
+    final opacity = widget.opacity;
+    final hasOpacity = opacity < 0.999;
+    return Image.asset(
+      widget.asset,
+      width: widget.size,
+      height: widget.size,
       cacheWidth: 360,
       cacheHeight: 360,
       fit: BoxFit.contain,
       gaplessPlayback: true,
       filterQuality: FilterQuality.medium,
-      // Modulate alpha directly on texture paint instead of wrapping in Opacity (zero GPU saveLayer!)
-      color: hasOpacity ? Colors.white.withValues(alpha: opacity.clamp(0.0, 1.0)) : null,
+      color: hasOpacity
+          ? Colors.white.withValues(alpha: opacity.clamp(0.0, 1.0))
+          : null,
       colorBlendMode: hasOpacity ? BlendMode.modulate : null,
     );
+  }
 
+  @override
+  Widget build(BuildContext context) {
+    Widget img = _image;
+    final angle = widget.angle;
+    final scaleY = widget.scaleY;
+    final offset = widget.offset;
     if (angle != 0.0 || scaleY != 1.0) {
       img = Transform(
-        alignment: pivot,
+        alignment: widget.pivot,
         transform: Matrix4.identity()
           ..rotateZ(angle)
           ..scaleByDouble(1.0, scaleY, 1.0, 1.0),

@@ -433,13 +433,12 @@ class SpineBone2 {
 
   /// Transforms a bind-pose vertex (`1024×1024` master coordinates) to its live
   /// smoothly skinned world position.
-  Offset evalPoint(Offset v) {
+  Offset evalPoint(Offset v) => prepareTransform()(v);
+
+  /// Reuse the pose-dependent axes and Bezier endpoints across a whole mesh.
+  Offset Function(Offset) prepareTransform() {
     final dir = _norm(p2 - p0);
     final nrm = Offset(-dir.dy, dir.dx);
-    final rel = v - p1;
-    final s = _dot(rel, dir);
-    final d = _dot(rel, nrm);
-
     final d0 = _rot(dir, angle0Rad);
     final n0 = _rot(nrm, angle0Rad);
     final d1 = _rot(dir, angle0Rad + angle1Rad);
@@ -452,33 +451,39 @@ class SpineBone2 {
     final off0 = _dot(p1 - p0, nrm);
     final p1w = p0w + d0 * (len0 * stretch0) + n0 * (off0 * wSq0);
 
-    if (s <= -bendRadius) {
-      return p1w + d0 * (s * stretch0) + n0 * (d * wSq0);
-    }
-    if (s >= bendRadius) {
-      return p1w + d1 * (s * stretch1) + n1 * (d * wSq1);
-    }
-
-    final u = (s + bendRadius) / (2.0 * bendRadius);
-    final om = 1.0 - u;
     final a = p1w - d0 * (bendRadius * stretch0);
     final b = p1w + d1 * (bendRadius * stretch1);
 
-    final center = a * (om * om) + p1w * (2.0 * om * u) + b * (u * u);
-    final tangent = _norm((p1w - a) * (2.0 * om) + (b - p1w) * (2.0 * u));
-    final bendN = Offset(-tangent.dy, tangent.dx);
+    return (Offset v) {
+      final rel = v - p1;
+      final s = _dot(rel, dir);
+      final d = _dot(rel, nrm);
 
-    var dEff = d * (wSq0 * om + wSq1 * u);
-    if (angle1Rad.abs() > 0.1) {
-      final innerSign = angle1Rad > 0 ? -1.0 : 1.0;
-      if (dEff * innerSign > 0) {
-        final belly = 4.0 * u * om;
-        final compress =
-            1.0 - 0.28 * belly * (angle1Rad.abs() / 1.5).clamp(0.0, 1.0);
-        dEff *= compress;
+      if (s <= -bendRadius) {
+        return p1w + d0 * (s * stretch0) + n0 * (d * wSq0);
       }
-    }
-    return center + bendN * dEff;
+      if (s >= bendRadius) {
+        return p1w + d1 * (s * stretch1) + n1 * (d * wSq1);
+      }
+
+      final u = (s + bendRadius) / (2.0 * bendRadius);
+      final om = 1.0 - u;
+      final center = a * (om * om) + p1w * (2.0 * om * u) + b * (u * u);
+      final tangent = _norm((p1w - a) * (2.0 * om) + (b - p1w) * (2.0 * u));
+      final bendN = Offset(-tangent.dy, tangent.dx);
+
+      var dEff = d * (wSq0 * om + wSq1 * u);
+      if (angle1Rad.abs() > 0.1) {
+        final innerSign = angle1Rad > 0 ? -1.0 : 1.0;
+        if (dEff * innerSign > 0) {
+          final belly = 4.0 * u * om;
+          final compress =
+              1.0 - 0.28 * belly * (angle1Rad.abs() / 1.5).clamp(0.0, 1.0);
+          dEff *= compress;
+        }
+      }
+      return center + bendN * dEff;
+    };
   }
 
   /// Exact transformed tip position (`Wrist` or `Ankle`) & end-bone angle for
@@ -521,13 +526,15 @@ class _Spine4DirImageStore {
     try {
       final data = await rootBundle.load(path);
       final codec = await ui.instantiateImageCodec(
-        data.buffer.asUint8List(),
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
         targetWidth: _decodeSize,
         targetHeight: _decodeSize,
       );
-      final frame = await codec.getNextFrame();
-      codec.dispose();
-      return frame.image;
+      try {
+        return (await codec.getNextFrame()).image;
+      } finally {
+        codec.dispose();
+      }
     } catch (_) {
       return null;
     }
@@ -1026,6 +1033,9 @@ class _SpineMeshChibiRigState extends State<SpineMeshChibiRig>
         _turnPath = [widget.direction];
         _turnElapsed = 1.0;
       }
+    }
+    if (oldWidget.direction != widget.direction ||
+        oldWidget.rig4DirBasePath != widget.rig4DirBasePath) {
       _preloadAllDirections();
     }
     if (oldWidget.turnScaleX != widget.turnScaleX ||
@@ -1098,6 +1108,11 @@ class _SpineMeshChibiRigState extends State<SpineMeshChibiRig>
         _turnElapsed = (_turnElapsed + dt).clamp(0.0, totalTurn);
         changed = true;
       }
+    }
+    if (widget.preset == SpineMeshPreset.mergedRest &&
+        _turnElapsed >= (_turnPath.length - 1) * _turnStepSec) {
+      _ticker.stop();
+      _turnPath = [widget.direction];
     }
     if (!changed || !mounted) return;
 
@@ -1288,7 +1303,28 @@ class _SpineMeshPainter extends CustomPainter {
   ]);
   static final Uint16List _gridIndices = _buildGridIndices(_gx, _gy);
   static final Float32List _meshPositions = Float32List((_gx + 1) * (_gy + 1) * 2);
-  static final Float32List _meshUvs = Float32List((_gx + 1) * (_gy + 1) * 2);
+  // Bind rectangles are fixed per limb and direction. Keep the original
+  // double precision for positions and only round UVs to GPU precision.
+  static final _grids = <(Rect, int, int), (List<Offset>, Float32List)>{};
+
+  static (List<Offset>, Float32List) _buildGrid(Rect bounds, int w, int h) {
+    final points = <Offset>[];
+    final uvs = Float32List((_gx + 1) * (_gy + 1) * 2);
+    final sx = w / _master;
+    final sy = h / _master;
+    var index = 0;
+    for (var j = 0; j <= _gy; j++) {
+      final y = bounds.top + bounds.height * (j / _gy);
+      for (var i = 0; i <= _gx; i++) {
+        final x = bounds.left + bounds.width * (i / _gx);
+        points.add(Offset(x, y));
+        uvs[index++] = x * sx;
+        uvs[index++] = y * sy;
+      }
+    }
+    return (points, uvs);
+  }
+
   static final Expando<ui.ImageShader> _shaderCache =
       Expando<ui.ImageShader>('spine_mesh_shader');
   static final Paint _spritePaint = Paint()..filterQuality = FilterQuality.medium;
@@ -5075,22 +5111,15 @@ class _SpineMeshPainter extends CustomPainter {
     const int gx = _gx;
     const int gy = _gy;
     final positions = _meshPositions;
-    final uvs = _meshUvs;
-    final uvScaleX = img.width / _master;
-    final uvScaleY = img.height / _master;
-
-    int vi = 0;
-    for (int j = 0; j <= gy; j++) {
-      final fy = bindBounds.top + bindBounds.height * (j / gy);
-      for (int i = 0; i <= gx; i++) {
-        final fx = bindBounds.left + bindBounds.width * (i / gx);
-        final wp = bone.evalPoint(Offset(fx, fy));
-        positions[vi * 2] = wp.dx;
-        positions[vi * 2 + 1] = wp.dy;
-        uvs[vi * 2] = fx * uvScaleX;
-        uvs[vi * 2 + 1] = fy * uvScaleY;
-        vi++;
-      }
+    final key = (bindBounds, img.width, img.height);
+    final (points, uvs) = _grids[key] ??=
+        _buildGrid(bindBounds, key.$2, key.$3);
+    final transform = bone.prepareTransform();
+    var index = 0;
+    for (final point in points) {
+      final wp = transform(point);
+      positions[index++] = wp.dx;
+      positions[index++] = wp.dy;
     }
 
     final vertices = ui.Vertices.raw(
@@ -5105,7 +5134,11 @@ class _SpineMeshPainter extends CustomPainter {
       _shaderCache[img] = shader;
     }
     _meshPaint.shader = shader;
-    canvas.drawVertices(vertices, ui.BlendMode.srcOver, _meshPaint);
+    try {
+      canvas.drawVertices(vertices, ui.BlendMode.srcOver, _meshPaint);
+    } finally {
+      vertices.dispose();
+    }
 
     if (showMeshOverlay) {
       final wirePaint = Paint()
@@ -5132,9 +5165,9 @@ class _SpineMeshPainter extends CustomPainter {
         ..color = const Color(0xFFF5C81E)
         ..strokeWidth = 4.2
         ..strokeCap = StrokeCap.round;
-      final p0w = bone.evalPoint(bone.p0);
-      final p1w = bone.evalPoint(bone.p1);
-      final p2w = bone.evalPoint(bone.p2);
+      final p0w = transform(bone.p0);
+      final p1w = transform(bone.p1);
+      final p2w = transform(bone.p2);
       canvas.drawLine(p0w, p1w, bonePaint);
       canvas.drawLine(p1w, p2w, bonePaint);
       final jointFill = Paint()..color = const Color(0xFFFF5A78);

@@ -333,8 +333,11 @@ class _ChibiAvatarState extends State<ChibiAvatar>
               animation: _squashController,
               child: characterChild,
               builder: (_, child) {
-                if (!_squashController.isAnimating) return child!;
-                final s = math.sin(_squashController.value * math.pi);
+                // Keep the same parent across landing so the character's
+                // ticker, pose and image state survive both transitions.
+                final s = _squashController.isAnimating
+                    ? math.sin(_squashController.value * math.pi)
+                    : 0.0;
                 final scaleX = 1.0 + s * 0.14;
                 final scaleY = 1.0 - s * 0.12;
                 final squashDy = s * 5.0;

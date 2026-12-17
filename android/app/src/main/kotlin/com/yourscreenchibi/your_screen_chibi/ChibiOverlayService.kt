@@ -843,10 +843,12 @@ class ChibiOverlayService : Service(), SensorEventListener {
         stepPhysicsFrame(System.nanoTime())
     }
 
+    // Only the running physics step schedules its successor. Its callback has
+    // already left the queue, so avoid scanning the main queue on each frame.
+    // External wakeups still cancel pending work via stopPhysicsLoop().
     private fun schedulePhysicsNext(stationaryDelayMs: Long = 0L) {
         if (!isRunning || isStageMode || !isScreenInteractive) return
         if (stationaryDelayMs <= 0L) {
-            mainHandler.removeCallbacks(physicsRunnable)
             if (!isChoreographerPosted) {
                 isChoreographerPosted = true
                 Choreographer.getInstance().postFrameCallback(choreographerCallback)
@@ -861,7 +863,6 @@ class ChibiOverlayService : Service(), SensorEventListener {
             }
             lastPhysicsFrameNs = 0L
             physicsTickAccum = 0f
-            mainHandler.removeCallbacks(physicsRunnable)
             mainHandler.postDelayed(physicsRunnable, stationaryDelayMs)
         }
     }

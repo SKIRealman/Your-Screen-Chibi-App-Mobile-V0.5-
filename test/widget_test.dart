@@ -15,6 +15,46 @@ import 'package:your_screen_chibi/widgets/spine_mesh_rig.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  testWidgets('Landing keeps the active mesh animation mounted', (tester) async {
+    Widget avatar(int trigger) => MaterialApp(
+      home: Center(
+        child: ChibiAvatar(
+          pack: ChibiCharacterRegistry.activePack,
+          mood: ChibiMood.walking,
+          squashTrigger: trigger,
+        ),
+      ),
+    );
+    await tester.pumpWidget(avatar(0));
+    final rig = find.byType(SpineMeshChibiRig);
+    final state = tester.state(rig);
+    await tester.pumpWidget(avatar(1));
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(tester.state(rig), same(state));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(tester.state(rig), same(state));
+  });
+
+  testWidgets('Held sprites reuse images until their size changes', (tester) async {
+    Widget rig(double size) => MaterialApp(
+      home: Center(
+        child: ArticulatedChibiRig(
+          mood: ChibiMood.held,
+          holdZone: HoldZone.leftHand,
+          size: size,
+        ),
+      ),
+    );
+    await tester.pumpWidget(rig(160));
+    final images = find.byType(Image);
+    final initial = tester.widgetList<Image>(images).toSet();
+    expect(initial, isNotEmpty);
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(tester.widgetList<Image>(images).where(initial.contains), isNotEmpty);
+    await tester.pumpWidget(rig(200));
+    expect(tester.widgetList<Image>(images).where(initial.contains), isEmpty);
+  });
+
   test('HoldZone hit-testing maps all 6 body parts accurately (both facings)', () {
     expect(
       HoldZone.fromNormalizedLocalPoint(0.50, 0.25, facingRight: true),
@@ -389,6 +429,29 @@ void main() {
     ));
     await tester.pump();
     expect(activeAssets(), contains('assets/chibis/v1/rig/12j_mouth_yawn.png'));
+  });
+
+  test('Prepared limb transform maps both segments and the curved joint', () {
+    const bone = SpineBone2(
+      p0: Offset.zero,
+      p1: Offset(0, 40),
+      p2: Offset(0, 80),
+      rootOffset: Offset(3, 5),
+      angle1Rad: math.pi / 2,
+      bendRadius: 10,
+    );
+    final transform = bone.prepareTransform();
+    // A quarter turn sends the lower segment to the left. The midpoint
+    // of the quadratic bend lies 2.5 units above and left of the joint.
+    for (final (point, expected) in const [
+      (Offset(-4, 10), Offset(-1, 15)),
+      (Offset(0, 30), Offset(3, 35)),
+      (Offset(0, 40), Offset(0.5, 42.5)),
+      (Offset(0, 50), Offset(-7, 45)),
+      (Offset(-4, 80), Offset(-37, 41)),
+    ]) {
+      expect((transform(point) - expected).distance, lessThan(1e-9));
+    }
   });
 
   test('SpineBone2 preserves identity at rest, C1 continuity at 85° bend, and volume-preserving stretch', () {
